@@ -1,0 +1,108 @@
+# --------------------------------------------------
+# OS
+# --------------------------------------------------
+Thumbs.db
+Desktop.ini
+
+# --------------------------------------------------
+# Editor / IDE local state
+# Keep source and project files, ignore only local state
+# --------------------------------------------------
+.idea/
+.vscode/
+*.code-workspace
+*.iml
+.cache/
+.history/
+*.swp
+*.swo
+*.tmp
+*.bak
+*.orig
+
+# --------------------------------------------------
+# CLion / CMake local build artifacts
+# Out-of-source build is recommended
+# --------------------------------------------------
+build/
+Build/
+cmake-build-*/
+*/cmake-build-*/
+CMakeCache.txt
+*/CMakeCache.txt
+CMakeFiles/
+*/CMakeFiles/
+cmake_install.cmake
+*/cmake_install.cmake
+build.ninja
+*/build.ninja
+.ninja_deps
+.ninja_log
+compile_commands.json
+Testing/
+*/Testing/
+CTestTestfile.cmake
+*/CTestTestfile.cmake
+CMakeUserPresets.json
+
+# --------------------------------------------------
+# Embedded build outputs
+# --------------------------------------------------
+Debug/
+Release/
+*/Debug/
+*/Release/
+*.o
+*.obj
+*.d
+*.su
+*.map
+*.elf
+*.axf
+*.hex
+*.bin
+*.lst
+*.a
+*.lib
+*.gcda
+*.gcno
+*.gcov
+
+# --------------------------------------------------
+# STM32 / CubeMX generated noise not needed for collaboration
+# Keep .ioc and generated source files tracked
+# --------------------------------------------------
+*.launch
+*.dep
+*.mk
+*.mxproject.user
+.settings/
+*/.settings/
+
+# --------------------------------------------------
+# Logs
+# --------------------------------------------------
+*.log
+
+# --------------------------------------------------
+# Python tooling
+# --------------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# --------------------------------------------------
+# Archives / release packages
+# --------------------------------------------------
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+
+# --------------------------------------------------
+# Output artifacts
+# --------------------------------------------------
+output/*
+!output/.gitkeep
