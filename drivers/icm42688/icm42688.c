@@ -154,7 +154,7 @@ static bool ICM_Invert3x3(const float input[3][3], float output[3][3])
                     input[0][0] * input[2][1]) * inverse_determinant;
     output[2][2] = (input[0][0] * input[1][1] -
                     input[0][1] * input[1][0]) * inverse_determinant;
-    return ICM_ValidMatrix(output);
+    return ICM_ValidMatrix((const float (*)[3])output);
 }
 
 static uint32_t ICM_Checksum(const uint8_t *data, size_t length)
@@ -566,9 +566,11 @@ static ICM42688_Status ICM_ReadSample(ICM42688_Handle *handle,
         gyro_zeroed[i] = gyro_input[i] - temperature_bias[i] -
                          handle->runtime_bias_correction_dps[i];
     }
-    ICM_ApplyMatrix(handle->calibration_profile.accel_matrix,
+    ICM_ApplyMatrix((const float (*)[3])
+                        handle->calibration_profile.accel_matrix,
                     accel_input, data->accel_g);
-    ICM_ApplyMatrix(handle->calibration_profile.gyro_matrix,
+    ICM_ApplyMatrix((const float (*)[3])
+                        handle->calibration_profile.gyro_matrix,
                     gyro_zeroed, data->gyro_dps);
 
     data->timestamp_us = timestamp_us;
@@ -969,20 +971,17 @@ ICM42688_Status ICM42688_CalibrationProcess(ICM42688_Handle *handle,
         return ICM42688_BUSY;
     }
     handle->calibration.last_sample_ms = now_ms;
-    status = handle->config.use_data_ready_interrupt
-                 ? ICM42688_ReadIfReady(handle, &data)
-                 : ICM42688_Read(handle, &data);
-    if (status == ICM42688_ERROR_NOT_READY) return ICM42688_BUSY;
+    status = ICM42688_Read(handle, &data);
     if (status != ICM42688_OK) return status;
 
-    if (!handle->stationary_state.stationary ||
-        !ICM42688_IsStationary(&data, handle->calibration.max_gyro_dps,
+    /*
+     * Initial gyro calibration must not depend on the runtime stationary
+     * detector. That detector uses the pre-calibration gyro bias and can
+     * therefore reject a perfectly still sensor before the bias is known.
+     * Use the calibration-specific instantaneous limits instead.
+     */
+    if (!ICM42688_IsStationary(&data, handle->calibration.max_gyro_dps,
                                handle->calibration.accel_tolerance_g)) {
-        if ((handle->statistics.stationary_windows -
-             handle->calibration.stationary_windows_at_start) <
-            handle->config.stationary.required_consecutive_windows) {
-            return ICM42688_BUSY;
-        }
         handle->calibration.rejected_samples++;
         if (handle->calibration.rejected_samples >
             handle->calibration.max_rejected_samples) {
@@ -1139,12 +1138,14 @@ ICM42688_Status ICM42688_CalculateAccelSixFace(
             return ICM42688_ERROR_CALIBRATION;
         }
     }
-    if (!ICM_Invert3x3(response, matrix)) {
+    if (!ICM_Invert3x3((const float (*)[3])response, matrix)) {
         return ICM42688_ERROR_CALIBRATION;
     }
     {
         ICM42688_Status status = ICM42688_SetCalibrationMatrices(
-            handle, handle->calibration_profile.gyro_matrix, bias, matrix);
+            handle,
+            (const float (*)[3])handle->calibration_profile.gyro_matrix,
+            bias, (const float (*)[3])matrix);
         if (status == ICM42688_OK) {
             handle->calibration_profile.flags |=
                 ICM42688_CAL_FLAG_ACCEL_SIX_FACE;
@@ -1180,12 +1181,13 @@ ICM42688_Status ICM42688_CalculateGyroReference(
                 (positive - negative) / (2.0f * reference_rate_dps);
         }
     }
-    if (!ICM_Invert3x3(response, gyro_matrix)) {
+    if (!ICM_Invert3x3((const float (*)[3])response, gyro_matrix)) {
         return ICM42688_ERROR_CALIBRATION;
     }
     return ICM42688_SetCalibrationMatrices(
-        handle, gyro_matrix, handle->calibration_profile.accel_bias_g,
-        handle->calibration_profile.accel_matrix);
+        handle, (const float (*)[3])gyro_matrix,
+        handle->calibration_profile.accel_bias_g,
+        (const float (*)[3])handle->calibration_profile.accel_matrix);
 }
 
 ICM42688_Status ICM42688_AddTemperaturePoint(
