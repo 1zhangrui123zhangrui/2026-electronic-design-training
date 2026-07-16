@@ -336,3 +336,16 @@ statistics->runtime_bias_updates;
 8. 接入姿态模块，观察四元数、Roll/Pitch/Yaw和健康状态。
 
 ICM-42688没有磁力计。六轴IMU可以稳定Roll/Pitch，但Yaw长期准确必须使用已校准磁力计、双天线GNSS、视觉、UWB、外部光学或其他可观测航向来源。
+
+## Initial gyro calibration behavior
+
+`ICM42688_StartGyroCalibration()` starts a non-blocking 400-sample bias
+calibration in the hardware test. Keep the sensor still for about 2-3 seconds
+after reset and verify `ID:47`, `CAL:5`, and an increasing `A` counter until
+`A:400/400`.
+
+Initial calibration uses its own acceptance limits (`3 dps` gyro magnitude and
+`0.15 g` acceleration-norm tolerance). It must not depend on the runtime
+stationary detector, because that detector uses the gyro bias that calibration
+is trying to determine. The runtime stationary detector remains active after
+calibration completes.
