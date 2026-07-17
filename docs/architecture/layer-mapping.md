@@ -1,5 +1,7 @@
 # Layer Mapping
 
+匀速直线小车各模块的具体落点、控制数据流和 CubeMX 外设分配见 [car-control-system.md](car-control-system.md)。
+
 本文件给出架构图和当前仓库目录之间的一一映射关系。
 
 ## 应用层
