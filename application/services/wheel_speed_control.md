@@ -219,9 +219,9 @@ if (WheelSpeedControl_ClearFaults(&wheel_loop)) {
 | 逻辑轮 | TB6612 物理通道 | 方向极性 |
 |---|---|---|
 | 左轮 | B: BIN1 / BIN2 / PWMB | `reverse_polarity=true` |
-| 右轮 | A: AIN1 / AIN2 / PWMA | `reverse_polarity=false` |
+| 右轮 | A: AIN1 / AIN2 / PWMA | `reverse_polarity=true` |
 
-左右电机安装方向镜像，正向车辆指令应使两轮都向车辆前方转动。当前左 TIM5 和右 TIM4 的编码器计数都在软件中反向；物理前进时两侧校正后的总计数都必须为正。
+正向车辆指令应使两轮都向车辆前方转动。当前左 TIM5 的编码器计数不反向，右 TIM4 的计数在软件中反向；物理前进时两侧校正后的总计数都必须为正。
 
 ### 编码器参数
 
