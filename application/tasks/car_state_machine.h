@@ -15,7 +15,7 @@ typedef enum { CAR_FAULT_NONE = 0, CAR_FAULT_LOW_BATTERY, CAR_FAULT_DRIVER, CAR_
 
 typedef struct {
     float speed_level_mps[CAR_SPEED_LEVEL_COUNT];
-    uint32_t reversal_brake_ms;
+    uint32_t minimum_zero_target_ms;
 } CarState_Config;
 
 typedef struct {
@@ -24,7 +24,7 @@ typedef struct {
     Car_Fault fault;
     uint8_t speed_level;
     int8_t pending_direction;
-    uint32_t braking_started_ms;
+    uint32_t zero_target_started_ms;
     bool initialized;
 } CarState_Handle;
 
@@ -38,7 +38,7 @@ void CarState_Update(CarState_Handle *handle, uint32_t now_ms);
 void CarState_SetFault(CarState_Handle *handle, Car_Fault fault);
 bool CarState_ClearFault(CarState_Handle *handle);
 float CarState_GetTargetSpeed(const CarState_Handle *handle);
-bool CarState_ShouldBrake(const CarState_Handle *handle);
+bool CarState_IsStopping(const CarState_Handle *handle);
 
 #ifdef __cplusplus
 }

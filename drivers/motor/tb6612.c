@@ -40,8 +40,8 @@ static bool TB6612_IsValidConfig(const TB6612_ConfigTypeDef *config)
         }
     }
 
-    if ((config->motor[TB6612_MOTOR_A].pwm_timer ==
-         config->motor[TB6612_MOTOR_B].pwm_timer) &&
+    if ((config->motor[TB6612_MOTOR_A].pwm_timer !=
+         config->motor[TB6612_MOTOR_B].pwm_timer) ||
         (config->motor[TB6612_MOTOR_A].pwm_channel ==
          config->motor[TB6612_MOTOR_B].pwm_channel))
     {
@@ -72,19 +72,67 @@ static void TB6612_WritePin(GPIO_TypeDef *port, uint16_t pin, bool high)
     HAL_GPIO_WritePin(port, pin, high ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
-static void TB6612_WritePwm(TB6612_HandleTypeDef *handle,
-                             TB6612_MotorTypeDef motor,
-                             uint8_t duty_percent)
+static uint32_t TB6612_DutyToCompare(TIM_HandleTypeDef *timer,
+                                      uint8_t duty_percent)
 {
-    TB6612_MotorConfigTypeDef *motor_config = &handle->config.motor[motor];
-    uint32_t auto_reload = __HAL_TIM_GET_AUTORELOAD(motor_config->pwm_timer);
-    uint32_t compare = (uint32_t)(((uint64_t)auto_reload * duty_percent + 50U) /
-                                  100U);
+    uint32_t period_counts = __HAL_TIM_GET_AUTORELOAD(timer) + 1U;
 
-    __HAL_TIM_SET_COMPARE(motor_config->pwm_timer,
-                          motor_config->pwm_channel,
-                          compare);
-    handle->duty_percent[motor] = duty_percent;
+    return (uint32_t)(((uint64_t)period_counts * duty_percent + 50U) / 100U);
+}
+
+static void TB6612_EnablePreload(TIM_HandleTypeDef *timer, uint32_t channel)
+{
+    switch (channel)
+    {
+    case TIM_CHANNEL_1:
+        SET_BIT(timer->Instance->CCMR1, TIM_CCMR1_OC1PE);
+        break;
+    case TIM_CHANNEL_2:
+        SET_BIT(timer->Instance->CCMR1, TIM_CCMR1_OC2PE);
+        break;
+    case TIM_CHANNEL_3:
+        SET_BIT(timer->Instance->CCMR2, TIM_CCMR2_OC3PE);
+        break;
+    case TIM_CHANNEL_4:
+        SET_BIT(timer->Instance->CCMR2, TIM_CCMR2_OC4PE);
+        break;
+    default:
+        break;
+    }
+}
+
+static void TB6612_WritePwmPair(TB6612_HandleTypeDef *handle,
+                                 uint8_t motor_a_duty,
+                                 uint8_t motor_b_duty)
+{
+    TIM_HandleTypeDef *timer =
+        handle->config.motor[TB6612_MOTOR_A].pwm_timer;
+    uint32_t saved_primask = __get_PRIMASK();
+    bool timer_was_enabled;
+
+    __disable_irq();
+    timer_was_enabled = ((timer->Instance->CR1 & TIM_CR1_CEN) != 0U);
+    CLEAR_BIT(timer->Instance->CR1, TIM_CR1_CEN);
+
+    __HAL_TIM_SET_COMPARE(timer,
+                          handle->config.motor[TB6612_MOTOR_A].pwm_channel,
+                          TB6612_DutyToCompare(timer, motor_a_duty));
+    __HAL_TIM_SET_COMPARE(timer,
+                          handle->config.motor[TB6612_MOTOR_B].pwm_channel,
+                          TB6612_DutyToCompare(timer, motor_b_duty));
+    timer->Instance->EGR = TIM_EGR_UG;
+
+    if (timer_was_enabled)
+    {
+        SET_BIT(timer->Instance->CR1, TIM_CR1_CEN);
+    }
+    if (saved_primask == 0U)
+    {
+        __enable_irq();
+    }
+
+    handle->duty_percent[TB6612_MOTOR_A] = motor_a_duty;
+    handle->duty_percent[TB6612_MOTOR_B] = motor_b_duty;
 }
 
 static void TB6612_WriteDirectionPins(TB6612_HandleTypeDef *handle,
@@ -101,6 +149,37 @@ static void TB6612_WriteDirectionPins(TB6612_HandleTypeDef *handle,
 
     TB6612_WritePin(motor_config->in1_port, motor_config->in1_pin, in1_high);
     TB6612_WritePin(motor_config->in2_port, motor_config->in2_pin, !in1_high);
+}
+
+static int16_t TB6612_GetSignedDutyInternal(
+    const TB6612_HandleTypeDef *handle,
+    TB6612_MotorTypeDef motor)
+{
+    if (handle->mode[motor] == TB6612_MODE_FORWARD)
+    {
+        return (int16_t)handle->duty_percent[motor];
+    }
+    if (handle->mode[motor] == TB6612_MODE_REVERSE)
+    {
+        return -(int16_t)handle->duty_percent[motor];
+    }
+    return 0;
+}
+
+static bool TB6612_WouldReverse(const TB6612_HandleTypeDef *handle,
+                                 TB6612_MotorTypeDef motor,
+                                 int16_t signed_duty)
+{
+    return ((handle->duty_percent[motor] > 0U) &&
+            (((handle->mode[motor] == TB6612_MODE_FORWARD) &&
+              (signed_duty < 0)) ||
+             ((handle->mode[motor] == TB6612_MODE_REVERSE) &&
+              (signed_duty > 0))));
+}
+
+static uint8_t TB6612_AbsDuty(int16_t signed_duty)
+{
+    return (uint8_t)((signed_duty < 0) ? -signed_duty : signed_duty);
 }
 
 TB6612_StatusTypeDef TB6612_Init(TB6612_HandleTypeDef *handle,
@@ -122,6 +201,7 @@ TB6612_StatusTypeDef TB6612_Init(TB6612_HandleTypeDef *handle,
     handle->config = *config;
     handle->initialized = false;
     handle->in_standby = true;
+    handle->wake_ready_at_ms = 0U;
 
     TB6612_WritePin(handle->config.standby_port,
                     handle->config.standby_pin,
@@ -133,6 +213,7 @@ TB6612_StatusTypeDef TB6612_Init(TB6612_HandleTypeDef *handle,
 
         TB6612_WritePin(motor->in1_port, motor->in1_pin, false);
         TB6612_WritePin(motor->in2_port, motor->in2_pin, false);
+        TB6612_EnablePreload(motor->pwm_timer, motor->pwm_channel);
         __HAL_TIM_SET_COMPARE(motor->pwm_timer, motor->pwm_channel, 0U);
         handle->mode[i] = TB6612_MODE_COAST;
         handle->duty_percent[i] = 0U;
@@ -200,9 +281,12 @@ TB6612_StatusTypeDef TB6612_WakeUp(TB6612_HandleTypeDef *handle)
         return status;
     }
 
+    (void)TB6612_StopAll(handle, TB6612_STOP_COAST);
     TB6612_WritePin(handle->config.standby_port,
                     handle->config.standby_pin,
                     true);
+    handle->wake_ready_at_ms =
+        HAL_GetTick() + handle->config.wake_stabilization_ms;
     handle->in_standby = false;
     return TB6612_STATUS_OK;
 }
@@ -229,11 +313,16 @@ bool TB6612_IsInStandby(const TB6612_HandleTypeDef *handle)
     return ((handle == NULL) || !handle->initialized || handle->in_standby);
 }
 
+bool TB6612_IsReady(const TB6612_HandleTypeDef *handle)
+{
+    return ((handle != NULL) && handle->initialized && !handle->in_standby &&
+            ((int32_t)(HAL_GetTick() - handle->wake_ready_at_ms) >= 0));
+}
+
 TB6612_StatusTypeDef TB6612_SetDirection(TB6612_HandleTypeDef *handle,
                                           TB6612_MotorTypeDef motor,
                                           TB6612_DirectionTypeDef direction)
 {
-    uint8_t duty_percent;
     TB6612_StatusTypeDef status = TB6612_CheckHandle(handle);
 
     if (status != TB6612_STATUS_OK)
@@ -248,20 +337,29 @@ TB6612_StatusTypeDef TB6612_SetDirection(TB6612_HandleTypeDef *handle,
         return TB6612_STATUS_ERROR_PARAM;
     }
 
-    duty_percent = handle->duty_percent[motor];
+    if ((handle->duty_percent[motor] > 0U) &&
+        (((handle->mode[motor] == TB6612_MODE_FORWARD) &&
+          (direction == TB6612_DIRECTION_REVERSE)) ||
+         ((handle->mode[motor] == TB6612_MODE_REVERSE) &&
+          (direction == TB6612_DIRECTION_FORWARD))))
+    {
+        return TB6612_STATUS_ERROR_STATE;
+    }
+
     if ((handle->mode[motor] == TB6612_MODE_COAST) ||
         (handle->mode[motor] == TB6612_MODE_BRAKE))
     {
-        duty_percent = 0U;
+        status = TB6612_Coast(handle, motor);
+        if (status != TB6612_STATUS_OK)
+        {
+            return status;
+        }
     }
 
-    TB6612_WritePwm(handle, motor, 0U);
     TB6612_WriteDirectionPins(handle, motor, direction);
     handle->mode[motor] = (direction == TB6612_DIRECTION_FORWARD)
                               ? TB6612_MODE_FORWARD
                               : TB6612_MODE_REVERSE;
-    TB6612_WritePwm(handle, motor, duty_percent);
-
     return TB6612_STATUS_OK;
 }
 
@@ -269,6 +367,7 @@ TB6612_StatusTypeDef TB6612_SetDuty(TB6612_HandleTypeDef *handle,
                                      TB6612_MotorTypeDef motor,
                                      uint8_t duty_percent)
 {
+    int16_t signed_duty;
     TB6612_StatusTypeDef status = TB6612_CheckHandle(handle);
 
     if (status != TB6612_STATUS_OK)
@@ -281,15 +380,22 @@ TB6612_StatusTypeDef TB6612_SetDuty(TB6612_HandleTypeDef *handle,
         return TB6612_STATUS_ERROR_PARAM;
     }
 
-    if ((duty_percent > 0U) &&
-        ((handle->mode[motor] == TB6612_MODE_COAST) ||
-         (handle->mode[motor] == TB6612_MODE_BRAKE)))
+    if (duty_percent == 0U)
+    {
+        return TB6612_Coast(handle, motor);
+    }
+
+    if (!TB6612_IsReady(handle) ||
+        ((handle->mode[motor] != TB6612_MODE_FORWARD) &&
+         (handle->mode[motor] != TB6612_MODE_REVERSE)))
     {
         return TB6612_STATUS_ERROR_STATE;
     }
 
-    TB6612_WritePwm(handle, motor, duty_percent);
-    return TB6612_STATUS_OK;
+    signed_duty = (handle->mode[motor] == TB6612_MODE_FORWARD)
+                      ? (int16_t)duty_percent
+                      : -(int16_t)duty_percent;
+    return TB6612_SetSignedDuty(handle, motor, signed_duty);
 }
 
 TB6612_StatusTypeDef TB6612_Run(TB6612_HandleTypeDef *handle,
@@ -297,12 +403,7 @@ TB6612_StatusTypeDef TB6612_Run(TB6612_HandleTypeDef *handle,
                                  TB6612_DirectionTypeDef direction,
                                  uint8_t duty_percent)
 {
-    TB6612_StatusTypeDef status = TB6612_CheckHandle(handle);
-
-    if (status != TB6612_STATUS_OK)
-    {
-        return status;
-    }
+    int16_t signed_duty;
 
     if (!TB6612_IsValidMotor(motor) || (duty_percent > 100U) ||
         ((direction != TB6612_DIRECTION_FORWARD) &&
@@ -311,73 +412,67 @@ TB6612_StatusTypeDef TB6612_Run(TB6612_HandleTypeDef *handle,
         return TB6612_STATUS_ERROR_PARAM;
     }
 
-    TB6612_WritePwm(handle, motor, 0U);
-    TB6612_WriteDirectionPins(handle, motor, direction);
-    handle->mode[motor] = (direction == TB6612_DIRECTION_FORWARD)
-                              ? TB6612_MODE_FORWARD
-                              : TB6612_MODE_REVERSE;
-    TB6612_WritePwm(handle, motor, duty_percent);
+    if (duty_percent == 0U)
+    {
+        return TB6612_Coast(handle, motor);
+    }
 
-    return TB6612_STATUS_OK;
+    signed_duty = (direction == TB6612_DIRECTION_FORWARD)
+                      ? (int16_t)duty_percent
+                      : -(int16_t)duty_percent;
+    return TB6612_SetSignedDuty(handle, motor, signed_duty);
 }
 
 TB6612_StatusTypeDef TB6612_SetSignedDuty(TB6612_HandleTypeDef *handle,
                                            TB6612_MotorTypeDef motor,
                                            int16_t signed_duty_percent)
 {
-    if ((signed_duty_percent < -100) || (signed_duty_percent > 100))
+    int16_t motor_a_duty;
+    int16_t motor_b_duty;
+    TB6612_StatusTypeDef status;
+
+    if (!TB6612_IsValidMotor(motor) ||
+        (signed_duty_percent < -100) || (signed_duty_percent > 100))
     {
         return TB6612_STATUS_ERROR_PARAM;
     }
 
-    if (signed_duty_percent == 0)
+    if (handle == NULL)
     {
-        return TB6612_Coast(handle, motor);
+        return TB6612_STATUS_ERROR_NULL;
     }
 
-    if (signed_duty_percent > 0)
+    status = TB6612_CheckHandle(handle);
+    if (status != TB6612_STATUS_OK)
     {
-        return TB6612_Run(handle,
-                          motor,
-                          TB6612_DIRECTION_FORWARD,
-                          (uint8_t)signed_duty_percent);
+        return status;
     }
 
-    return TB6612_Run(handle,
-                      motor,
-                      TB6612_DIRECTION_REVERSE,
-                      (uint8_t)(-signed_duty_percent));
+    motor_a_duty = TB6612_GetSignedDutyInternal(handle, TB6612_MOTOR_A);
+    motor_b_duty = TB6612_GetSignedDutyInternal(handle, TB6612_MOTOR_B);
+    if (motor == TB6612_MOTOR_A)
+    {
+        motor_a_duty = signed_duty_percent;
+    }
+    else
+    {
+        motor_b_duty = signed_duty_percent;
+    }
+
+    return TB6612_SetSignedDuties(handle, motor_a_duty, motor_b_duty);
 }
 
 TB6612_StatusTypeDef TB6612_SetSignedDuties(TB6612_HandleTypeDef *handle,
                                              int16_t motor_a_duty_percent,
                                              int16_t motor_b_duty_percent)
 {
-    TB6612_StatusTypeDef status;
-
-    if ((motor_a_duty_percent < -100) || (motor_a_duty_percent > 100) ||
-        (motor_b_duty_percent < -100) || (motor_b_duty_percent > 100))
-    {
-        return TB6612_STATUS_ERROR_PARAM;
-    }
-
-    status = TB6612_SetSignedDuty(handle,
-                                  TB6612_MOTOR_A,
-                                  motor_a_duty_percent);
-    if (status != TB6612_STATUS_OK)
-    {
-        return status;
-    }
-
-    return TB6612_SetSignedDuty(handle,
-                                TB6612_MOTOR_B,
-                                motor_b_duty_percent);
-}
-
-TB6612_StatusTypeDef TB6612_Coast(TB6612_HandleTypeDef *handle,
-                                   TB6612_MotorTypeDef motor)
-{
-    TB6612_MotorConfigTypeDef *motor_config;
+    int16_t requested[TB6612_MOTOR_COUNT] = {
+        motor_a_duty_percent,
+        motor_b_duty_percent
+    };
+    uint8_t temporary_duty[TB6612_MOTOR_COUNT];
+    uint8_t final_duty[TB6612_MOTOR_COUNT];
+    uint32_t i;
     TB6612_StatusTypeDef status = TB6612_CheckHandle(handle);
 
     if (status != TB6612_STATUS_OK)
@@ -385,18 +480,85 @@ TB6612_StatusTypeDef TB6612_Coast(TB6612_HandleTypeDef *handle,
         return status;
     }
 
-    if (!TB6612_IsValidMotor(motor))
+    if ((motor_a_duty_percent < -100) || (motor_a_duty_percent > 100) ||
+        (motor_b_duty_percent < -100) || (motor_b_duty_percent > 100))
     {
         return TB6612_STATUS_ERROR_PARAM;
     }
 
-    motor_config = &handle->config.motor[motor];
-    TB6612_WritePwm(handle, motor, 0U);
-    TB6612_WritePin(motor_config->in1_port, motor_config->in1_pin, false);
-    TB6612_WritePin(motor_config->in2_port, motor_config->in2_pin, false);
-    handle->mode[motor] = TB6612_MODE_COAST;
+    if (((motor_a_duty_percent != 0) || (motor_b_duty_percent != 0)) &&
+        !TB6612_IsReady(handle))
+    {
+        return TB6612_STATUS_ERROR_STATE;
+    }
 
+    for (i = 0U; i < TB6612_MOTOR_COUNT; ++i)
+    {
+        if ((handle->mode[i] == TB6612_MODE_BRAKE) &&
+            (requested[i] != 0))
+        {
+            return TB6612_STATUS_ERROR_STATE;
+        }
+
+        if (TB6612_WouldReverse(handle,
+                                (TB6612_MotorTypeDef)i,
+                                requested[i]))
+        {
+            return TB6612_STATUS_ERROR_STATE;
+        }
+
+        final_duty[i] = TB6612_AbsDuty(requested[i]);
+        temporary_duty[i] = final_duty[i];
+        if ((requested[i] == 0) ||
+            ((handle->mode[i] != TB6612_MODE_FORWARD) &&
+             (handle->mode[i] != TB6612_MODE_REVERSE)))
+        {
+            temporary_duty[i] = 0U;
+        }
+    }
+
+    TB6612_WritePwmPair(handle,
+                         temporary_duty[TB6612_MOTOR_A],
+                         temporary_duty[TB6612_MOTOR_B]);
+
+    for (i = 0U; i < TB6612_MOTOR_COUNT; ++i)
+    {
+        TB6612_MotorConfigTypeDef *motor = &handle->config.motor[i];
+
+        if (requested[i] == 0)
+        {
+            TB6612_WritePin(motor->in1_port, motor->in1_pin, false);
+            TB6612_WritePin(motor->in2_port, motor->in2_pin, false);
+            handle->mode[i] = TB6612_MODE_COAST;
+        }
+        else
+        {
+            TB6612_DirectionTypeDef direction =
+                (requested[i] > 0) ? TB6612_DIRECTION_FORWARD
+                                   : TB6612_DIRECTION_REVERSE;
+            TB6612_WriteDirectionPins(handle,
+                                       (TB6612_MotorTypeDef)i,
+                                       direction);
+            handle->mode[i] = (direction == TB6612_DIRECTION_FORWARD)
+                                  ? TB6612_MODE_FORWARD
+                                  : TB6612_MODE_REVERSE;
+        }
+    }
+
+    TB6612_WritePwmPair(handle,
+                         final_duty[TB6612_MOTOR_A],
+                         final_duty[TB6612_MOTOR_B]);
     return TB6612_STATUS_OK;
+}
+
+TB6612_StatusTypeDef TB6612_Coast(TB6612_HandleTypeDef *handle,
+                                   TB6612_MotorTypeDef motor)
+{
+    if (!TB6612_IsValidMotor(motor))
+    {
+        return TB6612_STATUS_ERROR_PARAM;
+    }
+    return TB6612_SetSignedDuty(handle, motor, 0);
 }
 
 TB6612_StatusTypeDef TB6612_Brake(TB6612_HandleTypeDef *handle,
@@ -409,44 +571,77 @@ TB6612_StatusTypeDef TB6612_Brake(TB6612_HandleTypeDef *handle,
     {
         return status;
     }
-
     if (!TB6612_IsValidMotor(motor))
     {
         return TB6612_STATUS_ERROR_PARAM;
     }
+    if (!TB6612_IsReady(handle))
+    {
+        return TB6612_STATUS_ERROR_STATE;
+    }
+
+    status = TB6612_SetSignedDuty(handle, motor, 0);
+    if (status != TB6612_STATUS_OK)
+    {
+        return status;
+    }
 
     motor_config = &handle->config.motor[motor];
-    TB6612_WritePwm(handle, motor, 0U);
     TB6612_WritePin(motor_config->in1_port, motor_config->in1_pin, true);
     TB6612_WritePin(motor_config->in2_port, motor_config->in2_pin, true);
     handle->mode[motor] = TB6612_MODE_BRAKE;
-    TB6612_WritePwm(handle, motor, 100U);
 
+    if (motor == TB6612_MOTOR_A)
+    {
+        TB6612_WritePwmPair(handle,
+                             100U,
+                             handle->duty_percent[TB6612_MOTOR_B]);
+    }
+    else
+    {
+        TB6612_WritePwmPair(handle,
+                             handle->duty_percent[TB6612_MOTOR_A],
+                             100U);
+    }
     return TB6612_STATUS_OK;
 }
 
 TB6612_StatusTypeDef TB6612_StopAll(TB6612_HandleTypeDef *handle,
                                      TB6612_StopModeTypeDef stop_mode)
 {
-    TB6612_StatusTypeDef status;
+    uint32_t i;
+    TB6612_StatusTypeDef status = TB6612_CheckHandle(handle);
 
+    if (status != TB6612_STATUS_OK)
+    {
+        return status;
+    }
     if ((stop_mode != TB6612_STOP_COAST) &&
         (stop_mode != TB6612_STOP_BRAKE))
     {
         return TB6612_STATUS_ERROR_PARAM;
     }
 
-    status = (stop_mode == TB6612_STOP_BRAKE)
-                 ? TB6612_Brake(handle, TB6612_MOTOR_A)
-                 : TB6612_Coast(handle, TB6612_MOTOR_A);
-    if (status != TB6612_STATUS_OK)
+    TB6612_WritePwmPair(handle, 0U, 0U);
+    for (i = 0U; i < TB6612_MOTOR_COUNT; ++i)
     {
-        return status;
+        TB6612_MotorConfigTypeDef *motor = &handle->config.motor[i];
+        bool brake = (stop_mode == TB6612_STOP_BRAKE);
+
+        TB6612_WritePin(motor->in1_port, motor->in1_pin, brake);
+        TB6612_WritePin(motor->in2_port, motor->in2_pin, brake);
+        handle->mode[i] = brake ? TB6612_MODE_BRAKE : TB6612_MODE_COAST;
     }
 
-    return (stop_mode == TB6612_STOP_BRAKE)
-               ? TB6612_Brake(handle, TB6612_MOTOR_B)
-               : TB6612_Coast(handle, TB6612_MOTOR_B);
+    if (stop_mode == TB6612_STOP_BRAKE)
+    {
+        if (!TB6612_IsReady(handle))
+        {
+            return TB6612_STATUS_ERROR_STATE;
+        }
+        TB6612_WritePwmPair(handle, 100U, 100U);
+    }
+    return TB6612_STATUS_OK;
 }
 
 uint8_t TB6612_GetDuty(const TB6612_HandleTypeDef *handle,
@@ -457,7 +652,6 @@ uint8_t TB6612_GetDuty(const TB6612_HandleTypeDef *handle,
     {
         return 0U;
     }
-
     return handle->duty_percent[motor];
 }
 
@@ -469,6 +663,5 @@ TB6612_ModeTypeDef TB6612_GetMode(const TB6612_HandleTypeDef *handle,
     {
         return TB6612_MODE_COAST;
     }
-
     return handle->mode[motor];
 }

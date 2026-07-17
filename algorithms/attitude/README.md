@@ -13,7 +13,7 @@ const YawEstimator_Config cfg = {
 YawEstimator_Init(&yaw, &cfg);
 
 /* 每10ms，sample来自ICM42688_Read */
-bool stationary = fabsf(speed.car_speed_mps) < 0.01f;
+bool stationary = fabsf(SpeedEstimator_GetCarSpeed(&speed)) < 0.01f;
 YawEstimator_Update(&yaw, sample.gyro_dps[2], stationary, 0.01f);
 ```
 

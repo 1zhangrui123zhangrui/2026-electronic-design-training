@@ -3,7 +3,7 @@
 bool CarState_Init(CarState_Handle *h, const CarState_Config *c)
 {
     uint32_t i;
-    if (h == 0 || c == 0 || c->reversal_brake_ms == 0U) return false;
+    if (h == 0 || c == 0 || c->minimum_zero_target_ms == 0U) return false;
     for (i = 0U; i < CAR_SPEED_LEVEL_COUNT; ++i) {
         if (c->speed_level_mps[i] <= 0.0f ||
             (i > 0U && c->speed_level_mps[i] <= c->speed_level_mps[i - 1U])) return false;
@@ -13,7 +13,7 @@ bool CarState_Init(CarState_Handle *h, const CarState_Config *c)
     h->fault = CAR_FAULT_NONE;
     h->speed_level = 0U;
     h->pending_direction = 0;
-    h->braking_started_ms = 0U;
+    h->zero_target_started_ms = 0U;
     h->initialized = true;
     return true;
 }
@@ -35,7 +35,7 @@ static bool CarState_CommandDirection(CarState_Handle *h, int8_t direction, uint
         (direction < 0 && h->state == CAR_STATE_FORWARD)) {
         h->state = CAR_STATE_BRAKING;
         h->pending_direction = direction;
-        h->braking_started_ms = now_ms;
+        h->zero_target_started_ms = now_ms;
     } else {
         h->state = direction > 0 ? CAR_STATE_FORWARD : CAR_STATE_REVERSE;
         h->pending_direction = 0;
@@ -60,7 +60,7 @@ bool CarState_CommandStop(CarState_Handle *h, uint32_t now_ms)
         h->pending_direction = 0;
     } else if (h->state == CAR_STATE_FORWARD || h->state == CAR_STATE_REVERSE) {
         h->state = CAR_STATE_BRAKING;
-        h->braking_started_ms = now_ms;
+        h->zero_target_started_ms = now_ms;
     } else if (h->state != CAR_STATE_STANDBY) {
         h->state = CAR_STATE_READY;
     }
@@ -78,7 +78,7 @@ bool CarState_SetSpeedLevel(CarState_Handle *h, uint8_t level)
 void CarState_Update(CarState_Handle *h, uint32_t now_ms)
 {
     if (h == 0 || !h->initialized || h->state != CAR_STATE_BRAKING) return;
-    if ((uint32_t)(now_ms - h->braking_started_ms) >= h->config.reversal_brake_ms) {
+    if ((uint32_t)(now_ms - h->zero_target_started_ms) >= h->config.minimum_zero_target_ms) {
         if (h->pending_direction > 0) h->state = CAR_STATE_FORWARD;
         else if (h->pending_direction < 0) h->state = CAR_STATE_REVERSE;
         else h->state = CAR_STATE_READY;
@@ -110,7 +110,7 @@ float CarState_GetTargetSpeed(const CarState_Handle *h)
     return 0.0f;
 }
 
-bool CarState_ShouldBrake(const CarState_Handle *h)
+bool CarState_IsStopping(const CarState_Handle *h)
 {
     return h != 0 && h->initialized &&
            (h->state == CAR_STATE_BRAKING || h->state == CAR_STATE_FAULT);

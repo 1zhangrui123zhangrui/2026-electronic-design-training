@@ -8,6 +8,7 @@ extern "C" {
 #include "stm32f4xx_hal.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define TB6612_MOTOR_COUNT 2U
@@ -62,6 +63,7 @@ typedef struct
 {
     GPIO_TypeDef *standby_port;
     uint16_t standby_pin;
+    uint32_t wake_stabilization_ms;
     TB6612_MotorConfigTypeDef motor[TB6612_MOTOR_COUNT];
 } TB6612_ConfigTypeDef;
 
@@ -70,6 +72,7 @@ typedef struct
     TB6612_ConfigTypeDef config;
     TB6612_ModeTypeDef mode[TB6612_MOTOR_COUNT];
     uint8_t duty_percent[TB6612_MOTOR_COUNT];
+    uint32_t wake_ready_at_ms;
     bool initialized;
     bool in_standby;
 } TB6612_HandleTypeDef;
@@ -81,6 +84,7 @@ TB6612_StatusTypeDef TB6612_DeInit(TB6612_HandleTypeDef *handle);
 TB6612_StatusTypeDef TB6612_WakeUp(TB6612_HandleTypeDef *handle);
 TB6612_StatusTypeDef TB6612_EnterStandby(TB6612_HandleTypeDef *handle);
 bool TB6612_IsInStandby(const TB6612_HandleTypeDef *handle);
+bool TB6612_IsReady(const TB6612_HandleTypeDef *handle);
 
 TB6612_StatusTypeDef TB6612_SetDirection(TB6612_HandleTypeDef *handle,
                                           TB6612_MotorTypeDef motor,

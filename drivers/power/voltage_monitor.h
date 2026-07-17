@@ -7,6 +7,7 @@ extern "C" {
 
 #include "stm32f4xx_hal.h"
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef enum { VOLTAGE_NORMAL = 0, VOLTAGE_WARNING, VOLTAGE_CRITICAL, VOLTAGE_OVERVOLTAGE, VOLTAGE_SENSOR_ERROR } Voltage_State;

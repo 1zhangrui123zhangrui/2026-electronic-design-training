@@ -15,7 +15,7 @@ FiveSpeedTest_Init(&test, 5.0f, 300U); /* 10ms采样，至少3秒 */
 FiveSpeedTest_Start(&test, 1U, CarState_GetTargetSpeed(&car));
 
 /* 每10ms，与速度计算同周期 */
-FiveSpeedTest_AddSample(&test, speed.car_speed_mps);
+FiveSpeedTest_AddSample(&test, SpeedEstimator_GetCarSpeed(&speed));
 
 /* 采样3~5秒后 */
 FiveSpeedTest_Finish(&test);

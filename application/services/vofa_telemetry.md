@@ -26,9 +26,11 @@ VOFA_Init(&vofa, &hc05, VOFA_PROTOCOL_FIREWATER, 30U);
 
 VOFA_Frame frame = {
     .target_speed_mps = target,
-    .car_speed_mps = speed.car_speed_mps,
-    .left_speed_mps = speed.left_speed_mps,
-    .right_speed_mps = speed.right_speed_mps,
+    .car_speed_mps = SpeedEstimator_GetCarSpeed(&speed),
+    .left_speed_mps = SpeedEstimator_GetWheelSpeed(
+        &speed, SPEED_ESTIMATOR_LEFT),
+    .right_speed_mps = SpeedEstimator_GetWheelSpeed(
+        &speed, SPEED_ESTIMATOR_RIGHT),
     .target_yaw_deg = heading.target_yaw_deg,
     .current_yaw_deg = yaw.yaw_deg,
     .battery_voltage = battery.voltage,
